@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ride Sync</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f7f8fb; margin: 0; color: #1a1a1a; }
+    header { background: #0d6efd; color: #fff; padding: 16px 24px; }
+    main { max-width: 720px; margin: 48px auto; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,0.08); }
+    h1 { margin: 0 0 12px; }
+    p { line-height: 1.6; margin: 0 0 16px; }
+    .tiles { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-top: 24px; }
+    .tile { border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; box-shadow: 0 4px 10px rgba(0,0,0,0.04); background: linear-gradient(120deg, #f8fbff, #ffffff); }
+    .tile h3 { margin: 0 0 8px; }
+    .tile p { margin: 0 0 12px; }
+    a.button { display: inline-block; padding: 10px 16px; background: #0d6efd; color: #fff; text-decoration: none; border-radius: 6px; transition: background 0.2s ease; }
+    a.button:hover { background: #0b5ed7; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Ride Sync</h1>
+  </header>
+  <main>
+    <h2>Welcome</h2>
+    <p>Your Flask starter is ready. Update this page in <code>templates/index.html</code> and add routes in <code>app.py</code> as needed.</p>
+    <div class="tiles">
+      <div class="tile">
+        <h3>Create a room</h3>
+        <p>Start a new room for your session. Configure details on the next screen.</p>
+        <a class="button" href="/room/create">Create room</a>
+      </div>
+    </div>
+    <p><a class="button" href="/">Refresh</a></p>
+  </main>
+</body>
+</html>

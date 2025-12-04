@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ room.name }} - Room</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f7f8fb; margin: 0; color: #1a1a1a; }
+    header { background: #0d6efd; color: #fff; padding: 16px 24px; }
+    main { max-width: 820px; margin: 48px auto; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,0.08); }
+    h1 { margin: 0 0 8px; }
+    .muted { color: #6b7280; }
+    .share-box { margin-top: 16px; padding: 16px; background: #f1f5f9; border-radius: 8px; display: flex; gap: 12px; align-items: center; word-break: break-all; }
+    input[type="text"], input[type="name"] { flex: 1; padding: 10px 12px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 16px; }
+    a.button, button.button, button.copy, button.danger { padding: 10px 16px; background: #0d6efd; color: #fff; text-decoration: none; border: none; border-radius: 6px; cursor: pointer; }
+    a.button:hover, button.button:hover, button.copy:hover { background: #0b5ed7; }
+    button.danger { background: #d7263d; }
+    button.danger:hover { background: #c0172c; }
+    .section { margin-top: 24px; }
+    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; background: #f8fbff; }
+    ul { list-style: none; padding: 0; }
+    li { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #e5e7eb; }
+    li:last-child { border-bottom: none; }
+    form.inline { display: inline; margin: 0; }
+    .error { color: #d7263d; font-weight: 600; }
+    .audio-controls { display: flex; gap: 12px; margin: 16px 0; align-items: center; }
+    .badge { background: #e0e7ff; color: #3730a3; padding: 2px 8px; border-radius: 6px; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>{{ room.name }}</h1>
+    <p class="muted">Room code: {{ room.code }}</p>
+  </header>
+  <main>
+    {% if participant is none %}
+      <div class="card">
+        <h2>Join room</h2>
+        <p>Enter your name to join.</p>
+        {% if join_error %}<p class="error">{{ join_error }}</p>{% endif %}
+        <form method="post">
+          <input type="text" name="name" placeholder="Your name" required>
+          <button class="button" type="submit">Join</button>
+        </form>
+      </div>
+    {% else %}
+      <h2>Share this room</h2>
+      <p>Send this link to anyone who should join:</p>
+      <div class="share-box">
+        <input type="text" value="{{ share_url }}" id="share-link" readonly>
+        <button class="copy" onclick="copyLink()" type="button">Copy</button>
+      </div>
+
+      <div class="section">
+        <h3>Participants</h3>
+        <div class="card">
+          <ul>
+            {% for p in participants %}
+              <li>
+                <span>{{ p.name }} {% if p.role == 'host' %}(host){% endif %}</span>
+                {% if participant.role == 'host' and p.id != participant.id %}
+                  <form class="inline" method="post" action="/room/{{ room.code }}/kick/{{ p.id }}">
+                    <button class="danger" type="submit">Remove</button>
+                  </form>
+                {% endif %}
+                {% if p.role == 'host' %}<span class="badge">host</span>{% endif %}
+              </li>
+            {% else %}
+              <li>No participants yet.</li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+
+      <div class="section">
+        <h3>Voice</h3>
+        <div class="card">
+          <p id="voice-status" class="muted">Not connected</p>
+          <div class="audio-controls">
+            <button class="button" type="button" id="toggle-voice">Join voice</button>
+            <button class="button" type="button" id="mute-btn" disabled>Mute</button>
+          </div>
+          <div id="remote-audio"></div>
+        </div>
+      </div>
+
+      {% if participant.role == 'host' %}
+      <div class="section">
+        <h3>Host actions</h3>
+        <form method="post" action="/room/{{ room.code }}/close">
+          <button class="danger" type="submit">Close room</button>
+        </form>
+      </div>
+      {% endif %}
+    {% endif %}
+    <p class="section"><a class="button" href="/">Back to home</a></p>
+  </main>
+  <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+  <script>
+    function copyLink() {
+      const input = document.getElementById('share-link');
+      input.select();
+      input.setSelectionRange(0, 99999);
+      navigator.clipboard.writeText(input.value).then(() => {
+        alert('Link copied!');
+      }).catch(() => {
+        alert('Copy failed, please copy manually.');
+      });
+    }
+
+    const participantId = {{ participant.id if participant else 'null' }};
+    const myId = participantId !== null ? Number(participantId) : null;
+    const roomCode = "{{ room.code }}";
+    const participants = {{ participants_payload|tojson }};
+    let localStream = null;
+    let socket = null;
+    const peers = new Map();
+    const remoteAudioContainer = document.getElementById('remote-audio');
+    const statusEl = document.getElementById('voice-status');
+    const toggleBtn = document.getElementById('toggle-voice');
+    const muteBtn = document.getElementById('mute-btn');
+    const rtcConfig = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+
+    function logStatus(msg) {
+      if (statusEl) statusEl.textContent = msg;
+    }
+
+    function addRemoteAudio(id, stream) {
+      let el = document.getElementById(`audio-${id}`);
+      if (!el) {
+        el = document.createElement('audio');
+        el.id = `audio-${id}`;
+        el.autoplay = true;
+        el.playsInline = true;
+        remoteAudioContainer.appendChild(el);
+      }
+      el.srcObject = stream;
+      el.play().catch(err => console.warn('Audio play blocked', err));
+    }
+
+    function removeRemoteAudio(id) {
+      const el = document.getElementById(`audio-${id}`);
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+    }
+
+    function ensurePeer(rawId) {
+      const targetId = Number(rawId);
+      if (peers.has(targetId)) return peers.get(targetId);
+      const pc = new RTCPeerConnection(rtcConfig);
+      localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+      pc.onicecandidate = event => {
+        if (event.candidate) {
+          console.debug('ICE ->', targetId, event.candidate);
+          socket.emit('signal', { room: roomCode, participant_id: myId, target: targetId, payload: { candidate: event.candidate } });
+        }
+      };
+      pc.ontrack = event => {
+        addRemoteAudio(targetId, event.streams[0]);
+      };
+      pc.onconnectionstatechange = () => {
+        if (['failed', 'closed', 'disconnected'].includes(pc.connectionState)) {
+          removeRemoteAudio(targetId);
+          peers.delete(targetId);
+        }
+      };
+      peers.set(targetId, pc);
+      return pc;
+    }
+
+    async function callPeer(targetId) {
+      targetId = Number(targetId);
+      const pc = ensurePeer(targetId);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      console.debug('Offer ->', targetId, offer.type);
+      socket.emit('signal', { room: roomCode, participant_id: myId, target: targetId, payload: { sdp: offer } });
+    }
+
+    function handleSignal({ from, payload, target }) {
+      const senderId = Number(from);
+      const targetId = target !== undefined && target !== null ? Number(target) : null;
+      if (targetId && targetId !== myId) return;
+      if (senderId === myId) return;
+      const pc = ensurePeer(senderId);
+      if (payload.sdp) {
+        const desc = new RTCSessionDescription(payload.sdp);
+        console.debug('SDP <-', senderId, desc.type, 'state=', pc.signalingState);
+
+        const applySdp = async () => {
+          // Ignore answers when already stable; avoid double-answer errors.
+          if (desc.type === 'answer' && pc.signalingState === 'stable') {
+            console.debug('Skip answer: already stable');
+            return;
+          }
+
+          // Handle glare: rollback if we have a local offer and receive an offer.
+          if (desc.type === 'offer' && pc.signalingState !== 'stable') {
+            console.debug('Glare detected, rolling back');
+            await pc.setLocalDescription({ type: 'rollback' });
+          }
+
+          await pc.setRemoteDescription(desc);
+
+          if (desc.type === 'offer') {
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            console.debug('Answer ->', senderId, answer.type);
+            socket.emit('signal', { room: roomCode, participant_id: myId, target: senderId, payload: { sdp: answer } });
+          }
+        };
+
+        applySdp().catch(err => console.error('SDP apply error', err));
+      } else if (payload.candidate) {
+        console.debug('ICE <-', senderId, payload.candidate);
+        pc.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(err => console.error('ICE add error', err));
+      }
+    }
+
+    async function startVoice() {
+      if (!participantId) {
+        alert('Join the room first.');
+        return;
+      }
+      if (localStream) return;
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      } catch (e) {
+        alert('Microphone access denied');
+        return;
+      }
+
+      socket = io({ transports: ['websocket'] });
+      socket.on('connect', () => {
+        socket.emit('join-room', { room: roomCode, participant_id: myId });
+        logStatus('Connected');
+        // call existing participants
+        participants.filter(p => p.id !== myId).forEach(p => callPeer(p.id));
+      });
+      socket.on('participant-joined', data => {
+        if (!localStream) return;
+        callPeer(data.participant_id);
+      });
+      socket.on('participant-left', data => {
+        peers.delete(data.participant_id);
+        removeRemoteAudio(data.participant_id);
+      });
+      socket.on('signal', handleSignal);
+
+      toggleBtn.textContent = 'Leave voice';
+      muteBtn.disabled = false;
+      logStatus('Voice ready');
+    }
+
+    function stopVoice() {
+      if (socket) {
+        socket.emit('leave-room', { room: roomCode, participant_id: myId });
+        socket.disconnect();
+        socket = null;
+      }
+      peers.forEach((pc, id) => {
+        pc.close();
+        removeRemoteAudio(id);
+      });
+      peers.clear();
+      if (localStream) {
+        localStream.getTracks().forEach(t => t.stop());
+        localStream = null;
+      }
+      toggleBtn.textContent = 'Join voice';
+      muteBtn.disabled = true;
+      logStatus('Not connected');
+    }
+
+    toggleBtn?.addEventListener('click', () => {
+      if (localStream) {
+        stopVoice();
+      } else {
+        startVoice();
+      }
+    });
+
+    muteBtn?.addEventListener('click', () => {
+      if (!localStream) return;
+      const enabled = localStream.getAudioTracks().some(t => t.enabled);
+      localStream.getAudioTracks().forEach(t => t.enabled = !enabled);
+      muteBtn.textContent = enabled ? 'Unmute' : 'Mute';
+    });
+  </script>
+</body>
+</html>
